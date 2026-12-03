@@ -1,0 +1,41 @@
+# Variables de entorno y API Keys (jamas subir al repositorio)
+.env
+.env.*
+!.env.example
+
+# Credenciales de Google Sheets / Cloud y certificados
+**/credentials/*.json
+credentials.json
+service_account.json
+*.pem
+*.key
+
+# Entornos virtuales de Python
+.venv/
+venv/
+env/
+
+# Cache y compilados de Python
+__pycache__/
+*.py[cod]
+*$py.class
+*.egg-info/
+.pytest_cache/
+
+# Datos sensibles de clientes / leads generados localmente
+data/*.json
+data/*.csv
+!data/.gitkeep
+
+# Archivos multimedia temporales
+*.mp3
+*.wav
+*.m4a
+*.png
+*.jpg
+
+# Sistema operativo y editores
+.DS_Store
+Thumbs.db
+.vscode/
+.idea/
