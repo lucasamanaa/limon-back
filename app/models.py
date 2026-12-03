@@ -1,93 +1,122 @@
 from typing import List, Optional, Literal
 from pydantic import BaseModel, Field
 
+from app.catalog import ProductId
+
+
+KitchenStatus = Literal["pendiente", "en_preparacion", "listo", "entregado"]
+PaymentStatus = Literal["pending_payment", "paid"]
+
 
 # =====================================================================
 # 1. SCHEMAS PARA STRUCTURED OUTPUTS DE OPENAI (Pydantic)
 # =====================================================================
 
-class OrderLead(BaseModel):
-    """Estado acumulado del pedido de hormigón elaborado del cliente."""
+class OrderItem(BaseModel):
+    """Un ítem del catálogo seleccionado por el cliente."""
 
+    product_id: ProductId = Field(
+        description="ID exacto del producto del catálogo oficial."
+    )
+    quantity: int = Field(
+        default=1,
+        ge=1,
+        description="Cantidad de unidades pedidas de este producto.",
+    )
+    modifications: Optional[str] = Field(
+        default=None,
+        description="Aclaraciones permitidas para este ítem (ej: 'sin croutones', 'sin sal', 'poco aceite', 'aderezo aparte').",
+    )
+    # Estos 3 campos los recalcula el backend de forma determinista desde app/catalog.py
+    product_name: Optional[str] = Field(
+        default=None,
+        description="Nombre legible del producto.",
+    )
+    unit_price_ars: Optional[int] = Field(
+        default=None,
+        description="Precio unitario en ARS.",
+    )
+    subtotal_ars: Optional[int] = Field(
+        default=None,
+        description="Subtotal en ARS (quantity * unit_price_ars).",
+    )
+
+
+class OrderLead(BaseModel):
+    """Estado acumulado del pedido de Limón y Sal Viandas."""
+
+    items: List[OrderItem] = Field(
+        default_factory=list,
+        description="Lista de productos confirmados en el carrito del cliente.",
+    )
+    allergy_notes: Optional[str] = Field(
+        default=None,
+        description="Declaraciones alérgicas o restricciones alimentarias (ej: 'sin TACC', 'alergia a nueces', 'sin sal', o 'Ninguna').",
+    )
+    delivery_mode: Optional[Literal["retiro", "envio"]] = Field(
+        default=None,
+        description="'retiro' si retira por España 187, o 'envio' si pide delivery a domicilio.",
+    )
+    delivery_address: Optional[str] = Field(
+        default=None,
+        description="Dirección completa de entrega (obligatoria si delivery_mode es 'envio').",
+    )
+    scheduled_time: Optional[str] = Field(
+        default=None,
+        description="Horario deseado para retiro o entrega (abierto a cualquier horario en modo demo).",
+    )
     client_name: Optional[str] = Field(
-        default=None, description="Nombre del cliente si ya lo indicó."
-    )
-    work_type: Optional[str] = Field(
         default=None,
-        description="Tipo de obra (ej. contrapiso, vereda, platea, losa, techo, cochera, pileta).",
+        description="Nombre del cliente.",
     )
-    recommended_concrete: Optional[str] = Field(
+    client_phone: Optional[str] = Field(
         default=None,
-        description="Resistencia sugerida: H-8, H-13, RDC, Horban, H-17, H-21, H-25, H-30, H-35, H-40 o H-45.",
+        description="Número de teléfono o WhatsApp del cliente.",
     )
-    length_m: Optional[float] = Field(
-        default=None, description="Largo de la obra en metros."
+    total_ars: int = Field(
+        default=0,
+        description="Total del pedido en pesos argentinos (ARS), recalculado en backend.",
     )
-    width_m: Optional[float] = Field(
-        default=None, description="Ancho de la obra en metros."
-    )
-    thickness_cm: Optional[float] = Field(
-        default=None, description="Espesor de la obra en centímetros."
-    )
-    calculated_volume_m3: Optional[float] = Field(
-        default=None,
-        description="Volumen total en metros cúbicos (m3), calculado por el bot o indicado por el cliente.",
-    )
-    is_upper_floor_or_roof: Optional[bool] = Field(
-        default=None,
-        description="True si la obra es en planta alta, techo o losa elevada.",
-    )
-    distance_exceeds_15m: Optional[bool] = Field(
-        default=None,
-        description="True si el camión no puede acercarse a menos de 15 metros de la descarga.",
-    )
-    requires_pump: Optional[bool] = Field(
-        default=None,
-        description="True si se recomienda servicio de bomba (planta alta/losa/techo o distancia > 15m).",
-    )
-    work_location: Optional[str] = Field(
-        default=None, description="Dirección o zona donde se realizará la obra."
-    )
-    ready_for_human_advisor: bool = Field(
+    user_confirmed_order: bool = Field(
         default=False,
-        description="True cuando el pedido ya tiene obra, hormigón, m3 y evaluación de bomba, o si el usuario pide precios/hablar con un vendedor.",
+        description="True ÚNICAMENTE cuando ya se recolectaron todos los datos obligatorios (ítems, alergias, modalidad, dirección si aplica, horario, nombre y teléfono) y el cliente confirmó expresamente el resumen final para pasar al pago.",
     )
 
 
 class SuggestedButton(BaseModel):
-    """Botón interactivo sugerido para guiar al consumidor final."""
+    """Botón interactivo sugerido para guiar al cliente."""
 
-    id: str = Field(description="Identificador corto del botón, ej: 'obra_platea'")
+    id: str = Field(description="Identificador corto del botón, ej: 'ver_menu_dia'")
     title: str = Field(
-        description="Texto visible en el botón (máximo 25 caracteres), ej: 'Platea / Losa'"
+        description="Texto visible en el botón (máximo 28 caracteres), ej: '🍽️ Menú del día'"
     )
 
 
 class AssistantStructuredOutput(BaseModel):
-    """Formato estructurado que devuelve OpenAI en cada turno (Structured Outputs)."""
+    """Formato estructurado que devuelve OpenAI en cada turno."""
 
     reply_text: str = Field(
-        description="Respuesta conversacional, clara y amable para el cliente (incluyendo presupuestos aproximados sin IVA cuando corresponda)."
+        description="Respuesta conversacional, cálida, breve y clara para el cliente."
     )
     suggested_buttons: List[SuggestedButton] = Field(
         default_factory=list,
-        description="Entre 0 y 3 botones rápidos. DEBE ser una lista vacía [] cuando se pida el nombre o la dirección al cliente.",
+        description="Entre 0 y 4 botones rápidos. DEBE ser [] cuando se pida escribir nombre, teléfono, dirección, horario libre o aclaraciones.",
     )
     order_state: OrderLead = Field(
-        description="Estado actualizado de los datos recolectados para el pedido de hormigón."
-    )
-    show_contact_card: bool = Field(
-        default=False,
-        description="Mantener siempre en False (no mostrar tarjeta de vendedor, solo avisar que será contactado).",
+        description="Estado completo y actualizado del pedido."
     )
     show_location_card: bool = Field(
         default=False,
-        description="True si el usuario preguntó por la ubicación o dirección de CCI.",
+        description="True si el cliente preguntó por la dirección o ubicación del local (España 187).",
+    )
+    show_contact_card: bool = Field(
+        default=False,
+        description="True únicamente si el cliente pide hablar directamente con una persona del local.",
     )
 
 
 # =====================================================================
-# 2. SCHEMAS DE INTERCAMBIO CON EL FRONTEND (ESTILO WHATSAPP WEB)
+# 2. SCHEMAS DE INTERCAMBIO CON EL FRONTEND
 # =====================================================================
 
 class ChatHistoryItem(BaseModel):
@@ -96,19 +125,14 @@ class ChatHistoryItem(BaseModel):
 
 
 class ChatRequest(BaseModel):
-    """Payload que envía el frontend en v0 al endpoint POST /api/chat."""
-
     session_id: str = Field(default="demo-session-1")
     message: str = Field(..., min_length=1, max_length=1500)
     button_id: Optional[str] = None
-    # Soportamos enviar historial y estado desde el frontend por si el contenedor en Railway se reinicia
     history: Optional[List[ChatHistoryItem]] = None
     current_order: Optional[OrderLead] = None
 
 
 class WhatsAppContactPayload(BaseModel):
-    """Estructura inspirada en sendContactMessage de whatsappService.js."""
-
     formatted_name: str
     company: str
     department: str
@@ -118,17 +142,25 @@ class WhatsAppContactPayload(BaseModel):
 
 
 class WhatsAppLocationPayload(BaseModel):
-    """Estructura inspirada en sendLocationMessage de whatsappService.js."""
-
     latitude: float
     longitude: float
     name: str
     address: str
 
 
-class TokenTelemetry(BaseModel):
-    """Métricas de consumo de tokens y costos para mostrar en la Demo."""
+class PaymentCardPayload(BaseModel):
+    """Tarjeta de link de pago simulado que abre una nueva pestaña en el frontend."""
 
+    order_id: str
+    order_code: str
+    total_ars: int
+    payment_status: PaymentStatus
+    checkout_path: str
+    checkout_url: str
+    label: str = "Pagar pedido (Demo)"
+
+
+class TokenTelemetry(BaseModel):
     prompt_tokens_estimated_tiktoken: int
     input_tokens_actual: int
     output_tokens_actual: int
@@ -141,13 +173,16 @@ class TokenTelemetry(BaseModel):
 
 
 class ChatResponse(BaseModel):
-    """Respuesta completa que consume el frontend en v0."""
-
     session_id: str
     reply_text: str
-    message_type: Literal["text", "interactive", "contacts", "location"]
+    message_type: Literal["text", "interactive", "contacts", "location", "payment"]
     buttons: List[SuggestedButton] = Field(default_factory=list)
     order_state: OrderLead
     contact_card: Optional[WhatsAppContactPayload] = None
     location_card: Optional[WhatsAppLocationPayload] = None
+    payment_card: Optional[PaymentCardPayload] = None
     telemetry: TokenTelemetry
+
+
+class UpdateOrderStatusRequest(BaseModel):
+    kitchen_status: KitchenStatus

@@ -1,17 +1,23 @@
-from typing import Dict, List
+from typing import Dict, List, Optional
+
+from app.catalog import format_ars
 from app.config import settings
 from app.models import (
+    ChatHistoryItem,
     ChatRequest,
     ChatResponse,
-    ChatHistoryItem,
     OrderLead,
+    PaymentCardPayload,
     SuggestedButton,
+    TokenTelemetry,
     WhatsAppContactPayload,
     WhatsAppLocationPayload,
-    TokenTelemetry,
 )
-from app.openai_client import generate_Order_assistant_turn
-from app.services.sheets_service import append_to_sheet
+from app.openai_client import generate_order_assistant_turn
+from app.services.orders_service import (
+    create_or_update_pending_order,
+    get_crm_snapshot_for_prompt,
+)
 
 
 class SessionData:
@@ -20,12 +26,11 @@ class SessionData:
         self.order: OrderLead = OrderLead()
         self.total_tokens: int = 0
         self.total_cost_usd: float = 0.0
+        self.last_order_id: Optional[str] = None
 
 
 class MessageHandler:
-    """Orquestador conversacional inspirado en MessageHandler y WhatsAppService
-    del curso de WhatsApp Business API de Platzi, adaptado a interfaz Web.
-    """
+    """Orquestador conversacional para Limón y Sal Viandas."""
 
     def __init__(self):
         self.sessions: Dict[str, SessionData] = {}
@@ -36,7 +41,6 @@ class MessageHandler:
 
         session = self.sessions[req.session_id]
 
-        # Si el frontend envia historial o estado previo (util tras reinicios en Railway), sincronizamos
         if req.history and not session.history:
             session.history = list(req.history)
         if req.current_order and session.order == OrderLead():
@@ -47,6 +51,26 @@ class MessageHandler:
     def reset_session(self, session_id: str) -> None:
         if session_id in self.sessions:
             del self.sessions[session_id]
+
+    def register_paid_order_in_session(
+        self, session_id: str, order_record: Dict
+    ) -> None:
+        """Sincroniza la sesión en memoria cuando el pago simulado se confirma
+        en la pestaña de checkout, para que el cliente pueda hacer consultas o un nuevo pedido.
+        """
+        session = self.sessions.get(session_id)
+        if not session:
+            return
+        confirmation_note = (
+            f"Pago acreditado para el pedido {order_record['order_code']} "
+            f"({format_ars(order_record['total_ars'])}). Ya ingresó a cocina."
+        )
+        session.history.append(
+            ChatHistoryItem(role="assistant", content=confirmation_note)
+        )
+        # Dejamos limpio el carrito en curso para permitir un nuevo pedido si el cliente quiere
+        session.order = OrderLead()
+        session.last_order_id = order_record["order_id"]
 
     def is_greeting(self, text: str) -> bool:
         greetings = {
@@ -64,39 +88,49 @@ class MessageHandler:
             "menú",
             "empezar",
         }
-        cleaned = text.lower().strip()
-        return cleaned in greetings
+        return text.lower().strip() in greetings
 
-    def get_welcome_buttons(self) -> List[SuggestedButton]:
-        return [
-            SuggestedButton(id="opt_calcular", title="📐 Calcular m³ / Pedido"),
-            SuggestedButton(id="opt_resistencias", title="🧱 ¿Qué hormigón uso?"),
-            SuggestedButton(id="opt_bomba", title="🚛 Servicio de Bomba"),
-            SuggestedButton(id="opt_ubicacion", title="📍 Horarios y Ubicación"),
-        ]
+    def _is_order_complete_for_payment(self, order: OrderLead) -> bool:
+        """Validación determinista: no emitir link de pago si falta algún dato mínimo."""
+        if not order.user_confirmed_order:
+            return False
+        if not order.items:
+            return False
+        if not (order.client_name and order.client_name.strip()):
+            return False
+        if not (order.client_phone and order.client_phone.strip()):
+            return False
+        if not (order.allergy_notes and order.allergy_notes.strip()):
+            return False
+        if order.delivery_mode not in ("retiro", "envio"):
+            return False
+        if order.delivery_mode == "envio" and not (
+            order.delivery_address and order.delivery_address.strip()
+        ):
+            return False
+        if not (order.scheduled_time and order.scheduled_time.strip()):
+            return False
+        return True
 
     def build_contact_card(self) -> WhatsAppContactPayload:
-        """Equivalente a sendContact de messageHandler.js con los datos de CCI."""
         return WhatsAppContactPayload(
-            formatted_name="Asesor Comercial - CCI Hormigón Elaborado",
+            formatted_name="Atención al Cliente - Limón y Sal Viandas",
             company=settings.COMPANY_NAME,
-            department="Ventas y Cotizaciones",
-            phone=settings.CCI_PHONE_DISPLAY,
-            wa_id=settings.CCI_WHATSAPP_NUMBER.replace("+", "").replace(" ", ""),
+            department="Pedidos y Atención al Cliente",
+            phone=settings.BUSINESS_PHONE_DISPLAY,
+            wa_id=settings.BUSINESS_WHATSAPP_NUMBER.replace("+", "").replace(" ", ""),
             office_hours=settings.OFFICE_HOURS,
         )
 
     def build_location_card(self) -> WhatsAppLocationPayload:
-        """Equivalente a sendLocation de messageHandler.js."""
         return WhatsAppLocationPayload(
-            latitude=settings.CCI_LATITUDE,
-            longitude=settings.CCI_LONGITUDE,
+            latitude=settings.BUSINESS_LATITUDE,
+            longitude=settings.BUSINESS_LONGITUDE,
             name=settings.COMPANY_NAME,
-            address=settings.CCI_ADDRESS,
+            address=settings.BUSINESS_ADDRESS,
         )
 
     def _zero_telemetry(self, session: SessionData) -> TokenTelemetry:
-        """Telemetría en cero cuando responde un flujo instantáneo sin gastar tokens."""
         return TokenTelemetry(
             prompt_tokens_estimated_tiktoken=0,
             input_tokens_actual=0,
@@ -114,24 +148,26 @@ class MessageHandler:
         incoming_text = req.message.strip()
         button_id = (req.button_id or "").strip()
 
-        # 1. Saludo inicial rápido (sin consumir tokens de OpenAI si la charla recién empieza)
+        # 1. Saludo inicial rápido (0 tokens)
         if self.is_greeting(incoming_text) and len(session.history) == 0:
             welcome_text = (
-                "¡Hola! 👋 Bienvenido a *CCI Hormigón Elaborado*.\n\n"
-                "Soy tu asistente virtual técnico. Puedo ayudarte a:\n"
-                "• Cotizar tus *metros cúbicos (m³)* si ya tenés la cantidad definida (pedido mínimo: 1 m³).\n"
-                "• Calcular los *m³* según las medidas de tu obra y recomendarte el *tipo de hormigón*.\n"
-                "• Evaluar si necesitás *Servicio de Bomba* o *Laboratorio* y darte un presupuesto aproximado.\n\n"
-                "¿Ya sabés cuántos m³ necesitás o preferís que los calculemos?"
+                "¡Hola! 👋 Bienvenido a *Limón y Sal Viandas*.\n\n"
+                "Hoy tenemos dos *Menús del Día* recién hechos:\n"
+                "• *Menú 1:* Carne al horno con salsa crema de verdeo y champiñones + puré cremoso.\n"
+                "• *Menú 2:* Suprema milanesa a la suiza con salteado de vegetales y tallarines integrales.\n\n"
+                "Además contamos con *ensaladas, tartas, sándwiches, pan de molde, cosas dulces y bebidas*. "
+                "¿Qué te gustaría pedir hoy?"
             )
             buttons = [
-                SuggestedButton(id="opt_ya_se_m3", title="✅ Ya sé los m³"),
-                SuggestedButton(id="opt_calcular", title="📐 Calcular m³ con medidas"),
-                SuggestedButton(id="opt_resistencias", title="🧱 ¿Qué hormigón uso?"),
-                SuggestedButton(id="opt_ubicacion", title="📍 Horarios y Ubicación"),
+                SuggestedButton(id="opt_menu_dia", title="🍽️ Menú 1 o Menú 2"),
+                SuggestedButton(id="opt_ensaladas_tartas", title="🥗 Ensaladas y Tartas"),
+                SuggestedButton(id="opt_sandwiches_dulces", title="🥪 Sándwiches y Dulces"),
+                SuggestedButton(id="opt_ubicacion", title="📍 Ubicación del local"),
             ]
             session.history.append(ChatHistoryItem(role="user", content=incoming_text))
-            session.history.append(ChatHistoryItem(role="assistant", content=welcome_text))
+            session.history.append(
+                ChatHistoryItem(role="assistant", content=welcome_text)
+            )
 
             return ChatResponse(
                 session_id=req.session_id,
@@ -142,24 +178,24 @@ class MessageHandler:
                 telemetry=self._zero_telemetry(session),
             )
 
-        # 2. Atajo directo de Ubicación y Horarios (sin gastar tokens)
+        # 2. Atajo directo de Ubicación (0 tokens)
         if button_id == "opt_ubicacion" or incoming_text.lower() in {
-            "horarios",
             "ubicacion",
             "ubicación",
-            "📍 horarios y ubicación",
+            "direccion",
+            "dirección",
+            "📍 ubicación del local",
         }:
             loc_text = (
-                f"📍 Nos encontramos en *{settings.CCI_ADDRESS}*.\n\n"
-                f"🕒 *Horarios de Oficina:*\n"
-                f"• Lunes a Viernes de 8 a 12hs y de 15 a 18.30hs.\n"
-                f"• Sábados de 8 a 12Hs.\n"
-                f"Te responderemos a la brevedad.\n\n"
-                f"¿Querés que calculemos los m³ para tu obra o armemos tu pedido?"
+                f"📍 Estamos en *{settings.BUSINESS_ADDRESS}*.\n\n"
+                "Podés retirar tu pedido por el local o pedir *envío a domicilio*.\n"
+                "🕒 En esta demo los horarios están abiertos para que pruebes reservar en el horario que prefieras.\n\n"
+                "¿Querés ver el menú del día o armar tu pedido?"
             )
             buttons = [
-                SuggestedButton(id="opt_calcular", title="📐 Calcular mi obra"),
-                SuggestedButton(id="opt_asesor", title="👤 Hablar con una persona"),
+                SuggestedButton(id="opt_menu_dia", title="🍽️ Ver Menú del día"),
+                SuggestedButton(id="opt_ensaladas_tartas", title="🥗 Ensaladas y Tartas"),
+                SuggestedButton(id="opt_sandwiches_dulces", title="🥪 Sándwiches y Dulces"),
             ]
             session.history.append(ChatHistoryItem(role="user", content=incoming_text))
             session.history.append(ChatHistoryItem(role="assistant", content=loc_text))
@@ -174,16 +210,18 @@ class MessageHandler:
                 telemetry=self._zero_telemetry(session),
             )
 
-        # 3. Turno asistido por OpenAI (orientación al consumidor, cálculo m³ y armado de pedido)
-        ai_output, telemetry = generate_Order_assistant_turn(
+        # 3. Turno asistido por OpenAI con snapshot actualizado del CRM
+        crm_snapshot = get_crm_snapshot_for_prompt()
+
+        ai_output, telemetry = generate_order_assistant_turn(
             user_message=incoming_text,
             history=session.history,
             current_order=session.order,
+            crm_orders_snapshot=crm_snapshot,
             session_accumulated_tokens=session.total_tokens,
             session_accumulated_cost=session.total_cost_usd,
         )
 
-        # Actualizamos estado de la sesión
         session.order = ai_output.order_state
         session.total_tokens = telemetry.session_total_tokens
         session.total_cost_usd = telemetry.session_total_cost_usd
@@ -192,9 +230,9 @@ class MessageHandler:
             ChatHistoryItem(role="assistant", content=ai_output.reply_text)
         )
 
-        # Si el pedido está listo o se solicitó hablar con ventas/precios, guardamos y adjuntamos tarjeta de contacto
         contact_card = None
         location_card = None
+        payment_card = None
         msg_type = "text"
 
         if ai_output.suggested_buttons:
@@ -204,10 +242,27 @@ class MessageHandler:
             location_card = self.build_location_card()
             msg_type = "location"
 
-        if ai_output.show_contact_card or session.order.ready_for_human_advisor:
-            append_to_sheet(req.session_id, session.order)
-            # No enviamos contact_card para no exponer datos de un vendedor específico
-            contact_card = None
+        if ai_output.show_contact_card:
+            contact_card = self.build_contact_card()
+            msg_type = "contacts"
+
+        # 4. Si el pedido está completo y confirmado, generamos pedido pendiente + link de pago simulado
+        if self._is_order_complete_for_payment(session.order):
+            pending_record = create_or_update_pending_order(
+                req.session_id, session.order
+            )
+            session.last_order_id = pending_record["order_id"]
+            checkout_path = f"/pago/{pending_record['order_id']}"
+            payment_card = PaymentCardPayload(
+                order_id=pending_record["order_id"],
+                order_code=pending_record["order_code"],
+                total_ars=pending_record["total_ars"],
+                payment_status=pending_record["payment_status"],
+                checkout_path=checkout_path,
+                checkout_url=f"{settings.FRONTEND_BASE_URL}{checkout_path}",
+                label=f"Pagar {format_ars(pending_record['total_ars'])} (Demo)",
+            )
+            msg_type = "payment"
 
         return ChatResponse(
             session_id=req.session_id,
@@ -217,6 +272,7 @@ class MessageHandler:
             order_state=session.order,
             contact_card=contact_card,
             location_card=location_card,
+            payment_card=payment_card,
             telemetry=telemetry,
         )
 
