@@ -40,6 +40,7 @@ def generate_order_assistant_turn(
     history: List[ChatHistoryItem],
     current_order: OrderLead,
     crm_orders_snapshot: str,
+    missing_fields: List[str],
     session_accumulated_tokens: int = 0,
     session_accumulated_cost: float = 0.0,
 ) -> Tuple[AssistantStructuredOutput, TokenTelemetry]:
@@ -49,6 +50,7 @@ def generate_order_assistant_turn(
     system_content = build_system_prompt(
         current_order_json=current_order.model_dump_json(indent=2),
         crm_orders_snapshot=crm_orders_snapshot,
+        missing_fields=missing_fields,
     )
     messages_payload = [{"role": "system", "content": system_content}]
 
