@@ -50,4 +50,7 @@ class Settings:
     # Opcional: si cargás un polígono en esta variable, reemplaza al radio en km
     DELIVERY_POLYGON_JSON: str = os.getenv("DELIVERY_POLYGON_JSON", "")
 
+    # Opcional: si se carga en Railway, prioriza Google Geocoding
+    GOOGLE_MAPS_API_KEY: str = os.getenv("GOOGLE_MAPS_API_KEY", "")
+
 settings = Settings()
