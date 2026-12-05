@@ -22,15 +22,19 @@ def normalize_order_prices(order: OrderLead) -> OrderLead:
     desde app/catalog.py para evitar errores aritméticos del modelo.
     """
     total = 0
+    valid_items = []
     for item in order.items:
         cat = CATALOG.get(item.product_id)
         if not cat:
             continue
+        item.quantity = max(1, int(item.quantity or 1))
         item.product_name = cat["name"]
         item.unit_price_ars = cat["price_ars"]
         item.subtotal_ars = cat["price_ars"] * item.quantity
         total += item.subtotal_ars
+        valid_items.append(item)
 
+    order.items = valid_items
     order.total_ars = total
     return order
 
@@ -74,7 +78,17 @@ def generate_order_assistant_turn(
         )
 
     completion = safe_openai_call(_call_openai, retries=3)
-    parsed_output: AssistantStructuredOutput = completion.choices[0].message.parsed
+    parsed_output = completion.choices[0].message.parsed
+    if parsed_output is None:
+        fallback_text = (
+            completion.choices[0].message.content
+            or "Disculpá, no llegué a registrar bien ese dato. ¿Me lo repetís por favor?"
+        )
+        parsed_output = AssistantStructuredOutput(
+            reply_text=fallback_text,
+            suggested_buttons=[],
+            order_state=current_order,
+        )
 
     # Recalcular precios y total en Python de forma exacta
     parsed_output.order_state = normalize_order_prices(parsed_output.order_state)

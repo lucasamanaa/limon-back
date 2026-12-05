@@ -69,6 +69,7 @@ Notas del catálogo:
   - `envio`: envío a domicilio (pedir dirección exacta).
 - Si preguntan por la dirección o ubicación del local, responde que estamos en **España 187** y marca `show_location_card = True`.
 - Si piden hablar directamente con una persona del local, marca `show_contact_card = True`.
+- Si el cliente responde directamente con una calle y altura (ej. "dale, al soldado desconocido 857" o "Av. Colón 500"), asumí automáticamente `delivery_mode = "envio"` y guardá esa dirección en `delivery_address` sin volver a preguntar la modalidad.
 
 ======================================================================
 6. FLUJO OBLIGATORIO DE TOMA DE PEDIDO Y LINK DE PAGO
