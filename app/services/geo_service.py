@@ -9,14 +9,6 @@ from shapely.geometry import Point, Polygon
 from app.config import settings
 
 # Polígono por defecto en orden (lng, lat) — formato GeoJSON / geojson.io.
-# Podés reemplazarlo pegando tu polígono de geojson.io en la variable DELIVERY_POLYGON_JSON de Railway.
-DEFAULT_DELIVERY_POLYGON_COORDS: List[Tuple[float, float]] = [
-    (-65.0580, -42.7540),  # Noroeste
-    (-65.0250, -42.7540),  # Noreste (costa)
-    (-65.0250, -42.7850),  # Sureste (costa)
-    (-65.0580, -42.7850),  # Suroeste
-    (-65.0580, -42.7540),  # Cierre
-]
 
 # Límites geográficos válidos de Puerto Madryn (evita resultados de otras localidades)
 MADRYN_LAT_MIN, MADRYN_LAT_MAX = -42.85, -42.70
@@ -44,18 +36,19 @@ class GeoValidationResult(TypedDict):
     distance_km: Optional[float]
 
 
-def _load_polygon() -> Polygon:
-    if settings.DELIVERY_POLYGON_JSON.strip():
-        try:
-            raw = json.loads(settings.DELIVERY_POLYGON_JSON)
-            coords = raw[0] if raw and isinstance(raw[0][0], list) else raw
-            return Polygon([(float(p[0]), float(p[1])) for p in coords])
-        except Exception as exc:
-            print(f"[geo_service] Error leyendo DELIVERY_POLYGON_JSON: {exc}")
-    return Polygon(DEFAULT_DELIVERY_POLYGON_COORDS)
+def _load_custom_polygon() -> Optional[Polygon]:
+    if not settings.DELIVERY_POLYGON_JSON.strip():
+        return None
+    try:
+        raw = json.loads(settings.DELIVERY_POLYGON_JSON)
+        coords = raw[0] if raw and isinstance(raw[0][0], list) else raw
+        return Polygon([(float(p[0]), float(p[1])) for p in coords])
+    except Exception as exc:
+        print(f"[geo_service] Error leyendo DELIVERY_POLYGON_JSON, usando radio en km: {exc}")
+        return None
 
 
-DELIVERY_POLYGON: Polygon = _load_polygon()
+CUSTOM_DELIVERY_POLYGON: Optional[Polygon] = _load_custom_polygon()
 _GEOCODE_CACHE: Dict[str, GeoValidationResult] = {}
 
 
@@ -82,10 +75,14 @@ def _haversine_km(lat1: float, lng1: float, lat2: float, lng2: float) -> float:
 def _build_result(
     lat: float, lng: float, normalized: str, provider: str
 ) -> GeoValidationResult:
-    inside = DELIVERY_POLYGON.covers(Point(lng, lat))
     dist_km = _haversine_km(
         settings.BUSINESS_LATITUDE, settings.BUSINESS_LONGITUDE, lat, lng
     )
+    if CUSTOM_DELIVERY_POLYGON is not None:
+        inside = CUSTOM_DELIVERY_POLYGON.covers(Point(lng, lat))
+    else:
+        inside = dist_km <= settings.MAX_DELIVERY_RADIUS_KM
+
     return {
         "status": "inside" if inside else "outside",
         "provider": provider,

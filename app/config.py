@@ -41,13 +41,13 @@ class Settings:
     BUSINESS_LATITUDE: float = float(os.getenv("BUSINESS_LATITUDE", "-42.7686"))
     BUSINESS_LONGITUDE: float = float(os.getenv("BUSINESS_LONGITUDE", "-65.0369"))
 
-    # Zona de reparto (texto que usa el bot cuando rechaza un domicilio fuera del polígono)
+    # Zona de reparto (radio máximo en km desde España 187)
+    MAX_DELIVERY_RADIUS_KM: float = float(os.getenv("MAX_DELIVERY_RADIUS_KM", "3.0"))
     DELIVERY_ZONE_DESCRIPTION: str = os.getenv(
         "DELIVERY_ZONE_DESCRIPTION",
-        "la zona céntrica de Puerto Madryn alrededor de España 187",
+        "un radio de hasta 3 km alrededor de España 187, Puerto Madryn",
     )
-    # Opcional: array JSON de pares [lng, lat] pegado directo desde geojson.io
+    # Opcional: si cargás un polígono en esta variable, reemplaza al radio en km
     DELIVERY_POLYGON_JSON: str = os.getenv("DELIVERY_POLYGON_JSON", "")
-
 
 settings = Settings()
