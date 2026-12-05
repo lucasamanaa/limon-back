@@ -306,17 +306,20 @@ class MessageHandler:
         msg_type = "text"
 
         # 4. VALIDACIÓN DETERMINISTA DE POLÍGONO DE ENVÍO (Puerto Madryn)
+        # 4. VALIDACIÓN DETERMINISTA DE POLÍGONO DE ENVÍO (Puerto Madryn)
         geo_blocked = False
-        if (
-            session.order.delivery_mode == "envio"
-            and session.order.delivery_address
-            and session.order.delivery_address.strip()
-        ):
-            addr = session.order.delivery_address.strip()
-            if session.validated_address != addr:
-                geo = validate_delivery_address(addr)
+        raw_addr = (session.order.delivery_address or "").strip()
+        is_store_addr = "españa 187" in raw_addr.lower() or "espana 187" in raw_addr.lower()
+
+        # Si el cliente dio una dirección (y no es la del local), forzamos validación aunque el LLM haya olvidado delivery_mode
+        if raw_addr and not is_store_addr and session.order.delivery_mode != "retiro":
+            session.order.delivery_mode = "envio"
+
+        if session.order.delivery_mode == "envio" and raw_addr and not is_store_addr:
+            if session.validated_address != raw_addr:
+                geo = validate_delivery_address(raw_addr)
                 if geo["status"] == "inside":
-                    session.validated_address = addr
+                    session.validated_address = raw_addr
                 elif geo["status"] == "outside":
                     geo_blocked = True
                     session.order.delivery_mode = None
@@ -329,10 +332,10 @@ class MessageHandler:
                         else ""
                     )
                     reply_text = (
-                        f"Revisé la dirección *{addr}*{dist_info} y queda *fuera de nuestra zona de reparto* "
+                        f"Revisé la dirección *{raw_addr}*{dist_info} y queda *fuera de nuestra zona de reparto* "
                         f"({settings.DELIVERY_ZONE_DESCRIPTION}).\n\n"
-                        "Para esa zona no realizamos envíos a domicilio, así que tendrías que *retirarlo por el local en España 187* "
-                        "(o pasarme otra dirección dentro del radio, como tu trabajo). ¿Cómo preferís seguir?"
+                        "A esa zona no llegamos con delivery, así que podés *retirarlo por el local en España 187* "
+                        "(o pasarme otra dirección dentro de la zona, como tu trabajo). ¿Cómo preferís seguir?"
                     )
                     buttons = [
                         SuggestedButton(id="opt_retiro_local", title="🏪 Retirar en España 187"),
@@ -346,9 +349,25 @@ class MessageHandler:
                     session.order.user_confirmed_order = False
                     session.validated_address = None
                     reply_text = (
-                        f"No pude ubicar exactamente *{addr}* en el mapa de Puerto Madryn para verificar si llegamos con el envío.\n\n"
-                        "¿Me pasás el nombre completo de la calle con altura o una *esquina / entre calles* cercana? "
+                        f"No pude ubicar con precisión *{raw_addr}* en Puerto Madryn para confirmar si entra en la zona de envío.\n\n"
+                        "¿Me pasás el *nombre de la calle con altura* o una *esquina / entre calles* cercana? "
                         "Si preferís, también podés retirar directo por *España 187*."
+                    )
+                    buttons = [
+                        SuggestedButton(id="opt_retiro_local", title="🏪 Retirar en España 187"),
+                    ]
+                    msg_type = "interactive"
+                else:
+                    # status == "error": NUNCA aprobar sin validar (fail-closed)
+                    geo_blocked = True
+                    session.order.delivery_mode = None
+                    session.order.delivery_address = None
+                    session.order.user_confirmed_order = False
+                    session.validated_address = None
+                    reply_text = (
+                        f"En este momento no pude verificar *{raw_addr}* contra el mapa de zonas de reparto.\n\n"
+                        "Por favor, volvé a enviarme la dirección con calle y altura en unos segundos, "
+                        "o elegí *retirar por España 187*."
                     )
                     buttons = [
                         SuggestedButton(id="opt_retiro_local", title="🏪 Retirar en España 187"),

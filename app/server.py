@@ -15,6 +15,8 @@ from app.models import (
     UpdateOrderStatusRequest,
 )
 from app.services.message_handler import message_handler
+from typing import Optional
+from app.services.geo_service import validate_delivery_address
 from app.services.orders_service import (
     approve_special_order,
     build_production_summary,
@@ -25,6 +27,8 @@ from app.services.orders_service import (
     reject_special_order,
     update_kitchen_status,
     update_order_price,
+    get_calendar_report,
+    get_daily_report,
 )
 from app.services.realtime_service import format_sse, realtime_bus
 
@@ -310,3 +314,32 @@ async def update_order_status_endpoint(
 
     realtime_bus.publish_admin("status_updated", {"order": order})
     return order
+
+@app.get("/api/geo/check")
+def check_delivery_address(address: str = Query(..., min_length=3)):
+    """Endpoint de diagnóstico para probar cualquier dirección de Puerto Madryn contra el polígono."""
+    return {
+        "query": address,
+        "zone_description": settings.DELIVERY_ZONE_DESCRIPTION,
+        "result": validate_delivery_address(address),
+    }
+
+@app.get("/api/reports/calendar")
+def calendar_report_endpoint(
+    year: Optional[int] = Query(default=None, ge=2024, le=2100),
+    month: Optional[int] = Query(default=None, ge=1, le=12),
+):
+    """Métricas diarias de todo un mes para renderizar el calendario en /admin."""
+    return get_calendar_report(year=year, month=month)
+
+
+@app.get("/api/reports/daily")
+def daily_report_endpoint(
+    date: Optional[str] = Query(
+        default=None,
+        pattern=r"^\d{4}-\d{2}-\d{2}$",
+        description="Fecha en formato YYYY-MM-DD (hora Argentina). Si se omite, devuelve hoy.",
+    )
+):
+    """Reporte completo de pedidos y productos vendidos en un día puntual."""
+    return get_daily_report(date_str=date)

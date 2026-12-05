@@ -1,6 +1,7 @@
 import json
 import uuid
-from datetime import datetime, timezone
+import calendar
+from datetime import datetime, timedelta, timezone
 from pathlib import Path
 from typing import Any, Dict, List, Optional
 
@@ -311,3 +312,163 @@ def get_crm_snapshot_for_prompt(limit: int = 25) -> str:
             f"Detalle: {items_desc}{note_str}"
         )
     return "\n".join(lines)
+
+AR_TZ = timezone(timedelta(hours=-3))
+
+
+def _to_ar_date_str(iso_timestamp: Optional[str]) -> Optional[str]:
+    if not iso_timestamp:
+        return None
+    try:
+        dt = datetime.fromisoformat(iso_timestamp.replace("Z", "+00:00"))
+        if dt.tzinfo is None:
+            dt = dt.replace(tzinfo=timezone.utc)
+        return dt.astimezone(AR_TZ).strftime("%Y-%m-%d")
+    except Exception:
+        return None
+
+
+def get_calendar_report(
+    year: Optional[int] = None, month: Optional[int] = None
+) -> Dict[str, Any]:
+    """Genera métricas agrupadas por día para un mes del calendario (hora Argentina UTC-3)."""
+    now_ar = datetime.now(AR_TZ)
+    target_year = year or now_ar.year
+    target_month = month or now_ar.month
+
+    _, num_days = calendar.monthrange(target_year, target_month)
+    days_map: Dict[str, Dict[str, Any]] = {}
+    for day in range(1, num_days + 1):
+        date_key = f"{target_year:04d}-{target_month:02d}-{day:02d}"
+        days_map[date_key] = {
+            "date": date_key,
+            "day": day,
+            "orders_count": 0,          # Pedidos pagados (confirmados)
+            "unpaid_count": 0,          # Pendientes de pago / aprobación
+            "rejected_count": 0,
+            "total_revenue_ars": 0,
+            "total_units": 0,
+            "delivery_count": 0,
+            "pickup_count": 0,
+            "special_orders_count": 0,
+        }
+
+    month_prefix = f"{target_year:04d}-{target_month:02d}-"
+    for order in _read_all_orders():
+        order_date = _to_ar_date_str(order.get("paid_at") or order.get("timestamp"))
+        if not order_date or not order_date.startswith(month_prefix):
+            continue
+        bucket = days_map.get(order_date)
+        if not bucket:
+            continue
+
+        payment_status = order.get("payment_status")
+        if payment_status == "paid":
+            bucket["orders_count"] += 1
+            bucket["total_revenue_ars"] += int(order.get("total_ars", 0))
+            units = sum(int(i.get("quantity", 1)) for i in order.get("items", []))
+            if order.get("is_special_order"):
+                units += 1
+                bucket["special_orders_count"] += 1
+            bucket["total_units"] += units
+            if order.get("delivery_mode") == "envio":
+                bucket["delivery_count"] += 1
+            else:
+                bucket["pickup_count"] += 1
+        elif order.get("approval_status") == "rejected" or payment_status == "cancelled":
+            bucket["rejected_count"] += 1
+        else:
+            bucket["unpaid_count"] += 1
+
+    days_list = list(days_map.values())
+    total_orders = sum(d["orders_count"] for d in days_list)
+    total_revenue = sum(d["total_revenue_ars"] for d in days_list)
+    active_days = sum(1 for d in days_list if d["orders_count"] > 0)
+
+    return {
+        "year": target_year,
+        "month": target_month,
+        "summary": {
+            "total_orders": total_orders,
+            "total_revenue_ars": total_revenue,
+            "total_units": sum(d["total_units"] for d in days_list),
+            "delivery_count": sum(d["delivery_count"] for d in days_list),
+            "pickup_count": sum(d["pickup_count"] for d in days_list),
+            "special_orders_count": sum(d["special_orders_count"] for d in days_list),
+            "active_days": active_days,
+            "avg_orders_per_active_day": round(total_orders / active_days, 1)
+            if active_days
+            else 0.0,
+            "avg_ticket_ars": round(total_revenue / total_orders)
+            if total_orders
+            else 0,
+        },
+        "days": days_list,
+    }
+
+
+def get_daily_report(date_str: Optional[str] = None) -> Dict[str, Any]:
+    """Reporte detallado de todos los pedidos y productos vendidos en un día puntual (YYYY-MM-DD)."""
+    target_date = date_str or datetime.now(AR_TZ).strftime("%Y-%m-%d")
+    day_orders: List[Dict[str, Any]] = []
+
+    for order in _read_all_orders():
+        order_date = _to_ar_date_str(order.get("paid_at") or order.get("timestamp"))
+        if order_date == target_date:
+            day_orders.append(order)
+
+    day_orders.sort(key=lambda o: o.get("timestamp", ""), reverse=True)
+    paid_orders = [o for o in day_orders if o.get("payment_status") == "paid"]
+
+    items_map: Dict[str, Dict[str, Any]] = {}
+    for o in paid_orders:
+        for item in o.get("items", []):
+            pid = item.get("product_id", item.get("product_name"))
+            if pid not in items_map:
+                items_map[pid] = {
+                    "product_id": pid,
+                    "product_name": item.get("product_name", pid),
+                    "category": item.get("category", "Otros"),
+                    "quantity": 0,
+                    "revenue_ars": 0,
+                }
+            items_map[pid]["quantity"] += int(item.get("quantity", 1))
+            items_map[pid]["revenue_ars"] += int(item.get("subtotal_ars", 0))
+
+        if o.get("is_special_order"):
+            key = f"especial::{o['order_code']}"
+            items_map[key] = {
+                "product_id": key,
+                "product_name": f"Especial ({o['order_code']}): {o.get('special_order_description', '')}",
+                "category": "Pedidos Especiales",
+                "quantity": 1,
+                "revenue_ars": int(o.get("special_price_ars") or 0),
+            }
+
+    total_revenue = sum(int(o.get("total_ars", 0)) for o in paid_orders)
+    total_orders = len(paid_orders)
+
+    return {
+        "date": target_date,
+        "summary": {
+            "total_orders": total_orders,
+            "unpaid_orders": sum(
+                1
+                for o in day_orders
+                if o.get("payment_status") in ("pending_payment", "awaiting_approval")
+            ),
+            "rejected_orders": sum(
+                1 for o in day_orders if o.get("approval_status") == "rejected"
+            ),
+            "total_revenue_ars": total_revenue,
+            "avg_ticket_ars": round(total_revenue / total_orders) if total_orders else 0,
+            "total_units": sum(i["quantity"] for i in items_map.values()),
+            "delivery_count": sum(1 for o in paid_orders if o.get("delivery_mode") == "envio"),
+            "pickup_count": sum(1 for o in paid_orders if o.get("delivery_mode") != "envio"),
+            "special_orders_count": sum(1 for o in paid_orders if o.get("is_special_order")),
+        },
+        "items_breakdown": sorted(
+            items_map.values(), key=lambda x: (-x["quantity"], x["product_name"])
+        ),
+        "orders": day_orders,
+    }
