@@ -74,7 +74,7 @@ def generate_order_assistant_turn(
             messages=messages_payload,
             response_format=AssistantStructuredOutput,
             temperature=0.2,
-            max_tokens=1500,
+            max_tokens=2500,
         )
 
     completion = safe_openai_call(_call_openai, retries=3)
